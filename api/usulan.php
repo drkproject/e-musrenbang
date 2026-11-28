@@ -6,12 +6,95 @@ $method = $_SERVER["REQUEST_METHOD"];
 $action = $_GET["action"] ?? "";
 $data = readJsonBody();
 
+if ($method === "GET" && $action === "get_settings") {
+    $stmt = $pdo->query("SELECT setting_key, setting_value FROM app_settings");
+    $settings = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $settings[$row["setting_key"]] = $row["setting_value"];
+    }
+    echo json_encode(["ok" => true, "settings" => $settings]);
+    exit;
+}
+
 if ($method === "POST" && $action === "set_active_year") {
     $year = preg_replace("/[^0-9]/", "", (string)($data["activeInputYear"] ?? "2027"));
     if ($year === "") $year = "2027";
     $stmt = $pdo->prepare("INSERT INTO app_settings (setting_key, setting_value) VALUES ('active_input_year', :y) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value)");
     $stmt->execute([":y" => $year]);
     echo json_encode(["ok" => true, "activeInputYear" => $year]);
+    exit;
+}
+
+if ($method === "POST" && $action === "bulk_import") {
+    $mode = ($data["mode"] ?? "merge") === "replace" ? "replace" : "merge";
+    $usulanList = is_array($data["usulan_rw"] ?? null) ? $data["usulan_rw"] : [];
+    $signersList = is_array($data["ba_signers_kelurahan"] ?? null) ? $data["ba_signers_kelurahan"] : [];
+
+    $pdo->beginTransaction();
+    try {
+        if ($mode === "replace") {
+            $pdo->exec("DELETE FROM usulan_rw");
+            if (!empty($signersList)) {
+                $pdo->exec("DELETE FROM ba_signers_kelurahan");
+            }
+        }
+
+        $stmtUsulan = $pdo->prepare("INSERT INTO usulan_rw (
+            tahun, kelurahan, rw, rt, bidang, judul, lokasi,
+            urgensi, dampak, kesiapan, skor, status,
+            perhatian_kecamatan, catatan_kecamatan, koordinat, foto,
+            anggaran, pengusul, tanggal
+        ) VALUES (
+            :tahun, :kelurahan, :rw, :rt, :bidang, :judul, :lokasi,
+            :urgensi, :dampak, :kesiapan, :skor, :status,
+            :perhatian_kecamatan, :catatan_kecamatan, :koordinat, :foto,
+            :anggaran, :pengusul, :tanggal
+        )");
+
+        foreach ($usulanList as $row) {
+            $stmtUsulan->execute([
+                ":tahun" => (string)($row["tahun"] ?? "2027"),
+                ":kelurahan" => trim((string)($row["kelurahan"] ?? "")),
+                ":rw" => trim((string)($row["rw"] ?? "")),
+                ":rt" => trim((string)($row["rt"] ?? "")),
+                ":bidang" => trim((string)($row["bidang"] ?? "")),
+                ":judul" => trim((string)($row["judul"] ?? "")),
+                ":lokasi" => trim((string)($row["lokasi"] ?? "")),
+                ":urgensi" => (int)($row["urgensi"] ?? 65),
+                ":dampak" => (int)($row["dampak"] ?? 70),
+                ":kesiapan" => (int)($row["kesiapan"] ?? 100),
+                ":skor" => (int)($row["skor"] ?? 70),
+                ":status" => ($row["status"] ?? "") === "Menjadi Prioritas" ? "Menjadi Prioritas" : "Menjadi Bahan Pertimbangan",
+                ":perhatian_kecamatan" => !empty($row["perhatianKecamatan"]) ? 1 : 0,
+                ":catatan_kecamatan" => trim((string)($row["catatanKecamatan"] ?? "")),
+                ":koordinat" => trim((string)($row["koordinat"] ?? "")),
+                ":foto" => $row["foto"] ?? null,
+                ":anggaran" => (int)($row["anggaran"] ?? 0),
+                ":pengusul" => trim((string)($row["pengusul"] ?? "")),
+                ":tanggal" => trim((string)($row["tanggal"] ?? date("d M Y"))),
+            ]);
+        }
+
+        if ($mode === "replace" && !empty($signersList)) {
+            $stmtSigner = $pdo->prepare("INSERT INTO ba_signers_kelurahan (kelurahan, nama, jabatan, nip, selected) VALUES (:k, :n, :j, :nip, :sel)");
+            foreach ($signersList as $s) {
+                $stmtSigner->execute([
+                    ":k" => trim((string)($s["kelurahan"] ?? "")),
+                    ":n" => trim((string)($s["nama"] ?? "")),
+                    ":j" => trim((string)($s["jabatan"] ?? "")),
+                    ":nip" => trim((string)($s["nip"] ?? "")),
+                    ":sel" => !empty($s["selected"]) ? 1 : 0,
+                ]);
+            }
+        }
+
+        $pdo->commit();
+        echo json_encode(["ok" => true, "imported" => count($usulanList)]);
+    } catch (Throwable $e) {
+        $pdo->rollBack();
+        http_response_code(500);
+        echo json_encode(["ok" => false, "message" => $e->getMessage()]);
+    }
     exit;
 }
 
