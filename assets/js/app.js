@@ -75,9 +75,107 @@ function isInputAllowedForYear(yearToCheck = viewYear) {
   return String(yearToCheck) === String(activeInputYear);
 }
 
-function initYears() {
+// HELPER REQUEST KE ENDPOINT API PHP
+async function apiRequest(endpoint, options = {}) {
+  const response = await fetch(`${API_BASE}/${endpoint}`, {
+    headers: {
+      "Content-Type": "application/json",
+      ...(options.headers || {})
+    },
+    ...options
+  });
+
+  const payload = await response.json().catch(() => ({}));
+  if (!response.ok || payload.ok === false) {
+    throw new Error(payload.message || `Gagal terhubung ke server (${response.status})`);
+  }
+  return payload;
+}
+
+// SINKRONISASI CACHE LOKAL INDEXEDDB
+function syncLocalCache(storeName, items) {
+  if (!db) return;
+  try {
+    const tx = db.transaction(storeName, "readwrite");
+    const store = tx.objectStore(storeName);
+    store.clear();
+    items.forEach(item => store.put(item));
+  } catch {
+    // Abaikan jika browser membatasi IndexedDB
+  }
+}
+
+function readLocalCache(storeName) {
+  return new Promise((resolve) => {
+    if (!db) return resolve([]);
+    try {
+      const tx = db.transaction(storeName, "readonly");
+      const req = tx.objectStore(storeName).getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+// NORMALISASI FORMAT RECORD DARI SERVER MYSQL
+function mapServerUsulan(row) {
+  const urgensi = Number(row.urgensi ?? 65);
+  const dampak = Number(row.dampak ?? 70);
+  const kesiapan = Number(row.kesiapan ?? 100);
+  return {
+    id: Number(row.id),
+    tahun: String(row.tahun || "2027"),
+    kelurahan: String(row.kelurahan || ""),
+    rw: String(row.rw || ""),
+    rt: String(row.rt || ""),
+    bidang: String(row.bidang || "Saluran & Drainase"),
+    judul: String(row.judul || ""),
+    lokasi: String(row.lokasi || ""),
+    urgensi,
+    dampak,
+    kesiapan,
+    skor: row.skor !== undefined ? Number(row.skor) : hitungSkorUrgensi(urgensi, dampak, kesiapan),
+    status: normalizeStatus(row.status),
+    perhatianKecamatan: Boolean(Number(row.perhatian_kecamatan ?? row.perhatianKecamatan ?? 0)),
+    catatanKecamatan: String(row.catatan_kecamatan ?? row.catatanKecamatan ?? ""),
+    koordinat: String(row.koordinat || ""),
+    foto: String(row.foto || ""),
+    anggaran: Number(row.anggaran || 0),
+    pengusul: String(row.pengusul || ""),
+    tanggal: String(row.tanggal || "")
+  };
+}
+
+function mapServerSigner(row) {
+  return {
+    id: Number(row.id),
+    kelurahan: String(row.kelurahan || ""),
+    nama: String(row.nama || ""),
+    jabatan: String(row.jabatan || ""),
+    nip: String(row.nip || ""),
+    selected: Boolean(Number(row.selected ?? 1))
+  };
+}
+
+// PENGATURAN TAHUN ANGGARAN AKTIF (DARI SERVER)
+async function initYears() {
   activeInputYear = localStorage.getItem("musrenbang_active_input_year") || "2027";
   viewYear = localStorage.getItem("musrenbang_view_year") || activeInputYear;
+
+  try {
+    const res = await apiRequest("usulan.php?action=get_settings");
+    if (res.settings?.active_input_year) {
+      activeInputYear = String(res.settings.active_input_year);
+      localStorage.setItem("musrenbang_active_input_year", activeInputYear);
+      if (!localStorage.getItem("musrenbang_view_year")) {
+        viewYear = activeInputYear;
+      }
+    }
+  } catch {
+    // Gunakan fallback localStorage jika server belum merespons
+  }
 
   const activeSelect = document.getElementById("setting-active-input-year-select");
   const viewSelect = document.getElementById("setting-year-select");
@@ -86,33 +184,40 @@ function initYears() {
   updateYearLabelsAndLocks();
 }
 
-function changeActiveInputYear(yearVal) {
+async function changeActiveInputYear(yearVal) {
   if (!currentUser || currentUser.role !== "kecamatan") return;
-  activeInputYear = String(yearVal || "2027");
-  localStorage.setItem("musrenbang_active_input_year", activeInputYear);
+  const newYear = String(yearVal || "2027");
 
-  viewYear = activeInputYear;
-  localStorage.setItem("musrenbang_view_year", viewYear);
-  const viewSelect = document.getElementById("setting-year-select");
-  if (viewSelect) viewSelect.value = viewYear;
+  try {
+    await apiRequest("usulan.php?action=set_active_year", {
+      method: "POST",
+      body: JSON.stringify({ activeInputYear: newYear })
+    });
 
-  selectedUsulanIds.clear();
-  currentPage = 1;
-  updateYearLabelsAndLocks();
-  renderAll();
-  syncApi(`${API_BASE}/usulan.php?action=set_active_year`, {
-    method: "POST",
-    body: JSON.stringify({ activeInputYear })
-  });
+    activeInputYear = newYear;
+    localStorage.setItem("musrenbang_active_input_year", activeInputYear);
+
+    viewYear = activeInputYear;
+    localStorage.setItem("musrenbang_view_year", viewYear);
+    const viewSelect = document.getElementById("setting-year-select");
+    if (viewSelect) viewSelect.value = viewYear;
+
+    selectedUsulanIds.clear();
+    currentPage = 1;
+    updateYearLabelsAndLocks();
+    await loadData();
+  } catch (err) {
+    alert(`Gagal menyimpan Tahun Anggaran Aktif ke server: ${err.message}`);
+  }
 }
 
-function changeViewYear(yearVal) {
+async function changeViewYear(yearVal) {
   viewYear = String(yearVal || activeInputYear);
   localStorage.setItem("musrenbang_view_year", viewYear);
   selectedUsulanIds.clear();
   currentPage = 1;
   updateYearLabelsAndLocks();
-  renderAll();
+  await loadData();
 }
 
 function updateYearLabelsAndLocks() {
@@ -143,19 +248,7 @@ function updateYearLabelsAndLocks() {
   }
 }
 
-async function syncApi(url, options = {}) {
-  try {
-    const res = await fetch(url, {
-      headers: { "Content-Type": "application/json", ...(options.headers || {}) },
-      ...options
-    });
-    if (!res.ok) return null;
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
+// CADANGAN & RESTORE DATABASE (.CSV / .JSON) LANGSUNG KE SERVER
 function showRestoreStatus(msg, isSuccess = true) {
   const box = document.getElementById("restore-status-box");
   if (!box) return;
@@ -313,13 +406,13 @@ function normalizeImportedUsulan(raw) {
 function handleRestoreFile(event) {
   if (!currentUser || currentUser.role !== "kecamatan") return;
   const file = event.target.files[0];
-  if (!file || !db) return;
+  if (!file) return;
 
   const mode = document.getElementById("restore-mode-select")?.value || "merge";
   const fileName = file.name.toLowerCase();
   const reader = new FileReader();
 
-  reader.onload = (e) => {
+  reader.onload = async (e) => {
     try {
       const content = e.target.result;
       let importedUsulan = [];
@@ -350,43 +443,32 @@ function handleRestoreFile(event) {
       }
 
       const confirmMsg = mode === "replace"
-        ? `Mode TIMPA SEMUA DATA aktif. Data usulan saat ini akan diganti oleh ${importedUsulan.length} data dari file "${file.name}". Lanjutkan?`
-        : `Impor ${importedUsulan.length} data usulan dari file "${file.name}" ke database saat ini?`;
+        ? `Mode TIMPA SEMUA DATA aktif. Data usulan di server saat ini akan diganti oleh ${importedUsulan.length} data dari file "${file.name}". Lanjutkan?`
+        : `Impor ${importedUsulan.length} data usulan dari file "${file.name}" ke database server?`;
 
       if (!confirm(confirmMsg)) {
         event.target.value = "";
         return;
       }
 
-      const storesToOpen = importedSigners.length > 0 && mode === "replace"
-        ? [STORE_NAME, SIGNER_STORE]
-        : [STORE_NAME];
+      await apiRequest("usulan.php?action=bulk_import", {
+        method: "POST",
+        body: JSON.stringify({
+          mode,
+          usulan_rw: importedUsulan,
+          ba_signers_kelurahan: importedSigners
+        })
+      });
 
-      const tx = db.transaction(storesToOpen, "readwrite");
-      const usulanStore = tx.objectStore(STORE_NAME);
-
-      if (mode === "replace") {
-        usulanStore.clear();
-      }
-      importedUsulan.forEach(item => usulanStore.add(item));
-
+      event.target.value = "";
+      selectedUsulanIds.clear();
+      await loadData();
       if (importedSigners.length > 0 && mode === "replace") {
-        const signerStore = tx.objectStore(SIGNER_STORE);
-        signerStore.clear();
-        importedSigners.forEach(s => signerStore.add(s));
+        await loadSigners();
       }
-
-      tx.oncomplete = () => {
-        event.target.value = "";
-        selectedUsulanIds.clear();
-        loadData();
-        if (importedSigners.length > 0 && mode === "replace") {
-          loadSigners();
-        }
-        showRestoreStatus(`✅ Berhasil me-restore <b>${importedUsulan.length} usulan</b> dari file <b>${file.name}</b> (Mode: ${mode === "replace" ? "Timpa Data" : "Gabungkan"}).`);
-      };
+      showRestoreStatus(`✅ Berhasil me-restore <b>${importedUsulan.length} usulan</b> ke database server dari file <b>${file.name}</b> (Mode: ${mode === "replace" ? "Timpa Data" : "Gabungkan"}).`);
     } catch (err) {
-      showRestoreStatus(`❌ Gagal membaca file cadangan: ${err.message}`, false);
+      showRestoreStatus(`❌ Gagal memulihkan data ke server: ${err.message}`, false);
       event.target.value = "";
     }
   };
@@ -394,42 +476,42 @@ function handleRestoreFile(event) {
   reader.readAsText(file, "UTF-8");
 }
 
-function getActivePasswords() {
-  try {
-    const saved = JSON.parse(localStorage.getItem("musrenbang_passwords") || "{}");
-    return { ...DEFAULT_PASSWORDS, ...saved };
-  } catch {
-    return { ...DEFAULT_PASSWORDS };
-  }
-}
-
-function changeKelurahanPassword(e) {
+// PASSWORD MANAGEMENT LANGSUNG KE SERVER
+async function changeKelurahanPassword(e) {
   e.preventDefault();
   const key = document.getElementById("pwd-kelurahan-select").value;
   const newPass = document.getElementById("pwd-new-input").value.trim();
   if (!newPass) return;
 
-  const passwords = getActivePasswords();
-  passwords[key] = newPass;
-  localStorage.setItem("musrenbang_passwords", JSON.stringify(passwords));
-  document.getElementById("pwd-new-input").value = "";
-  alert(`Password untuk ${USER_META[key].label} berhasil diperbarui.`);
-  syncApi(`${API_BASE}/auth.php?action=change_password`, {
-    method: "POST",
-    body: JSON.stringify({ username: key, password: newPass })
-  });
+  try {
+    await apiRequest("auth.php?action=change_password", {
+      method: "POST",
+      body: JSON.stringify({ username: key, password: newPass })
+    });
+    document.getElementById("pwd-new-input").value = "";
+    alert(`Password untuk ${USER_META[key].label} berhasil diperbarui di server.`);
+  } catch (err) {
+    alert(`Gagal memperbarui password: ${err.message}`);
+  }
 }
 
-function resetKelurahanPassword() {
+async function resetKelurahanPassword() {
   const key = document.getElementById("pwd-kelurahan-select").value;
-  if (!confirm(`Reset password ${USER_META[key].label} ke default (${DEFAULT_PASSWORDS[key]})?`)) return;
+  const defaultPwd = DEFAULT_PASSWORDS[key];
+  if (!confirm(`Reset password ${USER_META[key].label} ke default (${defaultPwd})?`)) return;
 
-  const passwords = getActivePasswords();
-  passwords[key] = DEFAULT_PASSWORDS[key];
-  localStorage.setItem("musrenbang_passwords", JSON.stringify(passwords));
-  alert(`Password ${USER_META[key].label} direset ke default: ${DEFAULT_PASSWORDS[key]}`);
+  try {
+    await apiRequest("auth.php?action=change_password", {
+      method: "POST",
+      body: JSON.stringify({ username: key, password: defaultPwd })
+    });
+    alert(`Password ${USER_META[key].label} direset ke default: ${defaultPwd}`);
+  } catch (err) {
+    alert(`Gagal mereset password: ${err.message}`);
+  }
 }
 
+// TEMA SIMPLE
 function setTheme(themeName) {
   document.body.setAttribute("data-theme", themeName);
   localStorage.setItem("musrenbang_theme", themeName);
@@ -443,6 +525,7 @@ function initTheme() {
   setTheme(savedTheme);
 }
 
+// AUTHENTICATION KE API/AUTH.PHP
 function syncUsernameFromSelect() {
   const val = document.getElementById("login-account-select").value;
   if (val) {
@@ -451,28 +534,32 @@ function syncUsernameFromSelect() {
 }
 
 function fillDemoLogin(username, pass) {
-  const passwords = getActivePasswords();
   document.getElementById("login-account-select").value = username;
   document.getElementById("login-username").value = username;
-  document.getElementById("login-password").value = passwords[username] || pass;
+  document.getElementById("login-password").value = pass;
   document.getElementById("login-error").style.display = "none";
 }
 
-function handleLogin(e) {
+async function handleLogin(e) {
   e.preventDefault();
   const uname = document.getElementById("login-username").value.trim().toLowerCase();
   const pass = document.getElementById("login-password").value.trim();
-  const meta = USER_META[uname];
-  const passwords = getActivePasswords();
+  const errEl = document.getElementById("login-error");
+  errEl.style.display = "none";
 
-  if (!meta || passwords[uname] !== pass) {
-    document.getElementById("login-error").style.display = "block";
-    return;
+  try {
+    const res = await apiRequest("auth.php?action=login", {
+      method: "POST",
+      body: JSON.stringify({ username: uname, password: pass })
+    });
+
+    currentUser = res.user;
+    sessionStorage.setItem("musrenbang_session", JSON.stringify(currentUser));
+    await applyUserSession();
+  } catch (err) {
+    errEl.textContent = err.message || "Username atau PIN/Password tidak sesuai.";
+    errEl.style.display = "block";
   }
-
-  currentUser = { username: uname, ...meta };
-  sessionStorage.setItem("musrenbang_session", JSON.stringify(currentUser));
-  applyUserSession();
 }
 
 function logout() {
@@ -484,7 +571,7 @@ function logout() {
   document.getElementById("login-password").value = "";
 }
 
-function applyUserSession() {
+async function applyUserSession() {
   document.getElementById("login-screen").style.display = "none";
   document.getElementById("app-shell").style.display = "block";
   document.getElementById("active-user-label").textContent = currentUser.label;
@@ -533,10 +620,9 @@ function applyUserSession() {
     activeKelFilter = currentUser.kelurahan;
   }
 
-  updateYearLabelsAndLocks();
+  await initYears();
   currentPage = 1;
-  loadData();
-  loadSigners();
+  await Promise.all([loadData(), loadSigners()]);
 }
 
 function hitungSkorUrgensi(urgensi, dampak, kesiapan) {
@@ -561,9 +647,9 @@ function updateScorePreview() {
   document.getElementById("score-label-desc").textContent = getKategoriSkor(skor);
 }
 
+// INISIALISASI CACHE LOKAL + SESSION
 function initDB() {
   initTheme();
-  initYears();
   const request = indexedDB.open(DB_NAME, 6);
   request.onupgradeneeded = (e) => {
     db = e.target.result;
@@ -574,69 +660,70 @@ function initDB() {
       db.createObjectStore(SIGNER_STORE, { keyPath: "id", autoIncrement: true });
     }
   };
-  request.onsuccess = (e) => {
+  request.onsuccess = async (e) => {
     db = e.target.result;
     const savedSession = sessionStorage.getItem("musrenbang_session");
     if (savedSession) {
       currentUser = JSON.parse(savedSession);
-      applyUserSession();
+      await applyUserSession();
     }
   };
 }
 
-function loadData() {
-  if (!db || !currentUser) return;
-  const tx = db.transaction(STORE_NAME, "readonly");
-  const store = tx.objectStore(STORE_NAME);
-  const req = store.getAll();
-  req.onsuccess = () => {
-    allData = req.result
-      .map(d => ({
-        ...d,
-        tahun: String(d.tahun || "2027"),
-        skor: d.skor ?? hitungSkorUrgensi(d.urgensi, d.dampak, d.kesiapan),
-        status: normalizeStatus(d.status),
-        perhatianKecamatan: Boolean(d.perhatianKecamatan),
-        catatanKecamatan: d.catatanKecamatan || ""
-      }))
+// MEMBACA DATA USULAN LANGSUNG DARI API/USULAN.PHP
+async function loadData() {
+  if (!currentUser) return;
+  try {
+    const query = new URLSearchParams();
+    if (currentUser.role === "kelurahan" && currentUser.kelurahan) {
+      query.set("kelurahan", currentUser.kelurahan);
+    }
+
+    const res = await apiRequest(`usulan.php?${query.toString()}`);
+    allData = (res.data || [])
+      .map(mapServerUsulan)
       .sort((a, b) => (b.skor - a.skor) || (Number(b.perhatianKecamatan) - Number(a.perhatianKecamatan)) || (b.id - a.id));
 
-    const validIds = new Set(allData.map(d => d.id));
-    selectedUsulanIds.forEach(id => {
-      if (!validIds.has(id)) selectedUsulanIds.delete(id);
+    syncLocalCache(STORE_NAME, allData);
+  } catch {
+    const cached = await readLocalCache(STORE_NAME);
+    allData = cached
+      .map(mapServerUsulan)
+      .sort((a, b) => (b.skor - a.skor) || (Number(b.perhatianKecamatan) - Number(a.perhatianKecamatan)) || (b.id - a.id));
+  }
+
+  const validIds = new Set(allData.map(d => d.id));
+  selectedUsulanIds.forEach(id => {
+    if (!validIds.has(id)) selectedUsulanIds.delete(id);
+  });
+
+  renderAll();
+}
+
+// PENANDA TANGAN BERITA ACARA LANGSUNG KE API/SIGNERS.PHP
+async function ensureDefaultSignersSeeded(kelurahan) {
+  const existing = signersData.filter(s => s.kelurahan === kelurahan);
+  if (existing.length > 0) return;
+
+  const defaults = createDefaultKelurahanSigners(kelurahan);
+  for (const def of defaults) {
+    await apiRequest("signers.php", {
+      method: "POST",
+      body: JSON.stringify(def)
     });
-
-    renderAll();
-  };
+  }
 }
 
-function ensureDefaultSignersSeeded(kelurahan, callback) {
-  const tx = db.transaction(SIGNER_STORE, "readwrite");
-  const store = tx.objectStore(SIGNER_STORE);
-  const req = store.getAll();
-  req.onsuccess = () => {
-    const existing = (req.result || []).filter(s => s.kelurahan === kelurahan);
-    if (existing.length === 0) {
-      createDefaultKelurahanSigners(kelurahan).forEach(def => store.add(def));
-    }
-  };
-  tx.oncomplete = () => {
-    if (callback) callback();
-  };
-}
-
-function loadSigners() {
-  if (!db) return;
-  const tx = db.transaction(SIGNER_STORE, "readonly");
-  const store = tx.objectStore(SIGNER_STORE);
-  const req = store.getAll();
-  req.onsuccess = () => {
-    signersData = (req.result || []).map(s => ({
-      ...s,
-      selected: s.selected !== false
-    }));
-    renderSignersList();
-  };
+async function loadSigners() {
+  try {
+    const res = await apiRequest("signers.php");
+    signersData = (res.data || []).map(mapServerSigner);
+    syncLocalCache(SIGNER_STORE, signersData);
+  } catch {
+    const cached = await readLocalCache(SIGNER_STORE);
+    signersData = cached.map(mapServerSigner);
+  }
+  renderSignersList();
 }
 
 function getSelectedSignerKelurahan() {
@@ -652,38 +739,33 @@ function getSignersForKelurahan(kelurahan) {
   return createDefaultKelurahanSigners(kelurahan);
 }
 
-function toggleSignerSelection(id, isChecked) {
-  const tx = db.transaction(SIGNER_STORE, "readwrite");
-  const store = tx.objectStore(SIGNER_STORE);
-  const req = store.get(id);
-  req.onsuccess = () => {
-    const record = req.result;
-    if (!record) return;
-    record.selected = Boolean(isChecked);
-    store.put(record);
-  };
-  tx.oncomplete = () => loadSigners();
+async function toggleSignerSelection(id, isChecked) {
+  try {
+    await apiRequest("signers.php", {
+      method: "PUT",
+      body: JSON.stringify({ id, selected: Boolean(isChecked) })
+    });
+    await loadSigners();
+  } catch (err) {
+    alert(`Gagal memperbarui pilihan penanda tangan: ${err.message}`);
+  }
 }
 
-function selectAllSignersForKelurahan(selectState) {
+async function selectAllSignersForKelurahan(selectState) {
   const kelurahan = getSelectedSignerKelurahan();
-  ensureDefaultSignersSeeded(kelurahan, () => {
-    const tx = db.transaction(SIGNER_STORE, "readwrite");
-    const store = tx.objectStore(SIGNER_STORE);
-    const req = store.getAll();
-    req.onsuccess = () => {
-      (req.result || []).forEach(item => {
-        if (item.kelurahan === kelurahan) {
-          item.selected = Boolean(selectState);
-          store.put(item);
-        }
-      });
-    };
-    tx.oncomplete = () => loadSigners();
-  });
+  try {
+    await ensureDefaultSignersSeeded(kelurahan);
+    await apiRequest("signers.php?action=select_all", {
+      method: "PUT",
+      body: JSON.stringify({ kelurahan, selected: Boolean(selectState) })
+    });
+    await loadSigners();
+  } catch (err) {
+    alert(`Gagal memperbarui pilihan penanda tangan: ${err.message}`);
+  }
 }
 
-function addSigner(e) {
+async function addSigner(e) {
   e.preventDefault();
   const kelurahan = getSelectedSignerKelurahan();
   const nama = document.getElementById("sig-nama").value.trim();
@@ -691,44 +773,53 @@ function addSigner(e) {
   const nip = document.getElementById("sig-nip").value.trim();
   if (!kelurahan || !nama || !jabatan) return;
 
-  ensureDefaultSignersSeeded(kelurahan, () => {
-    const tx = db.transaction(SIGNER_STORE, "readwrite");
-    const store = tx.objectStore(SIGNER_STORE);
-    store.add({ kelurahan, nama, jabatan, nip, selected: true });
-    tx.oncomplete = () => {
-      document.getElementById("sig-nama").value = "";
-      document.getElementById("sig-jabatan").value = "";
-      document.getElementById("sig-nip").value = "";
-      loadSigners();
-    };
-  });
+  try {
+    await ensureDefaultSignersSeeded(kelurahan);
+    await apiRequest("signers.php", {
+      method: "POST",
+      body: JSON.stringify({ kelurahan, nama, jabatan, nip, selected: true })
+    });
+    document.getElementById("sig-nama").value = "";
+    document.getElementById("sig-jabatan").value = "";
+    document.getElementById("sig-nip").value = "";
+    await loadSigners();
+  } catch (err) {
+    alert(`Gagal menambah penanda tangan BA: ${err.message}`);
+  }
 }
 
-function deleteSigner(id) {
-  const tx = db.transaction(SIGNER_STORE, "readwrite");
-  tx.objectStore(SIGNER_STORE).delete(id);
-  tx.oncomplete = () => loadSigners();
+async function deleteSigner(id) {
+  try {
+    await apiRequest("signers.php", {
+      method: "DELETE",
+      body: JSON.stringify({ id })
+    });
+    await loadSigners();
+  } catch (err) {
+    alert(`Gagal menghapus penanda tangan BA: ${err.message}`);
+  }
 }
 
-function resetKelurahanSigners() {
+async function resetKelurahanSigners() {
   const kelurahan = getSelectedSignerKelurahan();
   if (!confirm(`Kembalikan daftar penanda tangan BA untuk Kelurahan ${kelurahan} ke pengaturan default?`)) return;
 
-  const tx = db.transaction(SIGNER_STORE, "readwrite");
-  const store = tx.objectStore(SIGNER_STORE);
-  const req = store.getAll();
-  req.onsuccess = () => {
-    (req.result || []).forEach(item => {
-      if (item.kelurahan === kelurahan) {
-        store.delete(item.id);
-      }
+  try {
+    await apiRequest("signers.php?action=reset_kelurahan", {
+      method: "POST",
+      body: JSON.stringify({
+        kelurahan,
+        defaults: createDefaultKelurahanSigners(kelurahan)
+      })
     });
-    createDefaultKelurahanSigners(kelurahan).forEach(def => store.add(def));
-  };
-  tx.oncomplete = () => loadSigners();
+    await loadSigners();
+  } catch (err) {
+    alert(`Gagal mereset penanda tangan BA: ${err.message}`);
+  }
 }
 
-function renderSignersList() {
+let seedingSignersLock = false;
+async function renderSignersList() {
   const container = document.getElementById("signers-list");
   const titleEl = document.getElementById("signers-list-title");
   const countEl = document.getElementById("signers-selected-count");
@@ -737,8 +828,14 @@ function renderSignersList() {
   const kelurahan = getSelectedSignerKelurahan();
   const customList = signersData.filter(s => s.kelurahan === kelurahan);
 
-  if (customList.length === 0 && db) {
-    ensureDefaultSignersSeeded(kelurahan, () => loadSigners());
+  if (customList.length === 0 && !seedingSignersLock) {
+    seedingSignersLock = true;
+    try {
+      await ensureDefaultSignersSeeded(kelurahan);
+      await loadSigners();
+    } finally {
+      seedingSignersLock = false;
+    }
     return;
   }
 
@@ -775,6 +872,7 @@ function getScopedData() {
   return byYear.filter(d => d.kelurahan === currentUser.kelurahan);
 }
 
+// GPS & LEAFLET MAP PICKER
 function ambilKoordinat() {
   const statusEl = document.getElementById("gps-status");
   const inputEl = document.getElementById("inp-koordinat");
@@ -864,6 +962,7 @@ function confirmPickedCoordinate() {
   closeMapPicker();
 }
 
+// KOMPRESI FOTO OTOMATIS
 function handlePhotoUpload(event) {
   const file = event.target.files[0];
   if (!file) return;
@@ -1011,120 +1110,130 @@ function closeModal() {
   document.getElementById("modal-form").classList.remove("open");
 }
 
-function saveUsulan(e) {
+// SIMPAN / EDIT USULAN LANGSUNG KE API/USULAN.PHP
+async function saveUsulan(e) {
   e.preventDefault();
   if (!isInputAllowedForYear(viewYear)) {
     alert(`Penginputan hanya diperbolehkan pada Tahun Anggaran Aktif (TA ${activeInputYear}).`);
     return;
   }
 
-  const editIdVal = document.getElementById("edit-id").value;
-  const isEdit = editIdVal !== "";
-  const existingItem = isEdit ? allData.find(d => d.id === Number(editIdVal)) : null;
+  const submitBtn = document.getElementById("btn-submit-form");
+  const prevBtnText = submitBtn.textContent;
+  submitBtn.disabled = true;
+  submitBtn.textContent = "⏳ Menyimpan ke Server...";
 
-  const rawAnggaran = document.getElementById("inp-anggaran").value.replace(/\D/g, "");
-  const urgensi = Number(document.getElementById("inp-urgensi").value);
-  const dampak = Number(document.getElementById("inp-dampak").value);
-  const kesiapan = Number(document.getElementById("inp-kesiapan").value);
-  const skor = hitungSkorUrgensi(urgensi, dampak, kesiapan);
+  try {
+    const editIdVal = document.getElementById("edit-id").value;
+    const isEdit = editIdVal !== "";
+    const existingItem = isEdit ? allData.find(d => d.id === Number(editIdVal)) : null;
 
-  const kelurahanVal = currentUser.role === "kelurahan"
-    ? currentUser.kelurahan
-    : document.getElementById("inp-kelurahan").value;
+    const rawAnggaran = document.getElementById("inp-anggaran").value.replace(/\D/g, "");
+    const urgensi = Number(document.getElementById("inp-urgensi").value);
+    const dampak = Number(document.getElementById("inp-dampak").value);
+    const kesiapan = Number(document.getElementById("inp-kesiapan").value);
+    const skor = hitungSkorUrgensi(urgensi, dampak, kesiapan);
 
-  const tahunVal = String(activeInputYear);
+    const kelurahanVal = currentUser.role === "kelurahan"
+      ? currentUser.kelurahan
+      : document.getElementById("inp-kelurahan").value;
 
-  const perhatianKecamatan = currentUser.role === "kecamatan"
-    ? document.getElementById("inp-perhatian").value === "true"
-    : (existingItem ? existingItem.perhatianKecamatan : false);
+    const tahunVal = String(activeInputYear);
 
-  const catatanKecamatan = currentUser.role === "kecamatan"
-    ? document.getElementById("inp-catatan-kec").value.trim()
-    : (existingItem ? existingItem.catatanKecamatan : "");
+    const perhatianKecamatan = currentUser.role === "kecamatan"
+      ? document.getElementById("inp-perhatian").value === "true"
+      : (existingItem ? existingItem.perhatianKecamatan : false);
 
-  const item = {
-    tahun: tahunVal,
-    kelurahan: kelurahanVal,
-    rw: document.getElementById("inp-rw").value.trim(),
-    rt: document.getElementById("inp-rt").value.trim(),
-    bidang: document.getElementById("inp-bidang").value,
-    judul: document.getElementById("inp-judul").value.trim(),
-    lokasi: document.getElementById("inp-lokasi").value.trim(),
-    urgensi,
-    dampak,
-    kesiapan,
-    skor,
-    status: normalizeStatus(document.getElementById("inp-status").value),
-    perhatianKecamatan,
-    catatanKecamatan,
-    koordinat: document.getElementById("inp-koordinat").value.trim(),
-    foto: compressedPhotoBase64,
-    anggaran: parseInt(rawAnggaran || "0", 10),
-    pengusul: document.getElementById("inp-pengusul").value.trim(),
-    tanggal: existingItem ? existingItem.tanggal : new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" })
-  };
+    const catatanKecamatan = currentUser.role === "kecamatan"
+      ? document.getElementById("inp-catatan-kec").value.trim()
+      : (existingItem ? existingItem.catatanKecamatan : "");
 
-  if (isEdit) {
-    item.id = Number(editIdVal);
-  }
+    const item = {
+      tahun: tahunVal,
+      kelurahan: kelurahanVal,
+      rw: document.getElementById("inp-rw").value.trim(),
+      rt: document.getElementById("inp-rt").value.trim(),
+      bidang: document.getElementById("inp-bidang").value,
+      judul: document.getElementById("inp-judul").value.trim(),
+      lokasi: document.getElementById("inp-lokasi").value.trim(),
+      urgensi,
+      dampak,
+      kesiapan,
+      skor,
+      status: normalizeStatus(document.getElementById("inp-status").value),
+      perhatianKecamatan,
+      catatanKecamatan,
+      koordinat: document.getElementById("inp-koordinat").value.trim(),
+      foto: compressedPhotoBase64,
+      anggaran: parseInt(rawAnggaran || "0", 10),
+      pengusul: document.getElementById("inp-pengusul").value.trim(),
+      tanggal: existingItem
+        ? existingItem.tanggal
+        : new Date().toLocaleDateString("id-ID", { day: "2-digit", month: "short", year: "numeric" })
+    };
 
-  const tx = db.transaction(STORE_NAME, "readwrite");
-  const store = tx.objectStore(STORE_NAME);
-  if (isEdit) {
-    store.put(item);
-  } else {
-    store.add(item);
-  }
+    if (isEdit) {
+      item.id = Number(editIdVal);
+    }
 
-  tx.oncomplete = () => {
+    await apiRequest("usulan.php", {
+      method: isEdit ? "PUT" : "POST",
+      body: JSON.stringify(item)
+    });
+
     document.getElementById("usulan-form").reset();
     removePhoto();
     updateScorePreview();
     closeModal();
-    loadData();
-    syncApi(`${API_BASE}/usulan.php`, {
-      method: isEdit ? "PUT" : "POST",
-      body: JSON.stringify(item)
-    });
-  };
+    await loadData();
+  } catch (err) {
+    alert(`Gagal menyimpan usulan ke server: ${err.message}`);
+  } finally {
+    submitBtn.disabled = false;
+    submitBtn.textContent = prevBtnText;
+  }
 }
 
-function updateStatusUsulan(id, newStatus) {
+async function updateStatusUsulan(id, newStatus) {
   if (!isInputAllowedForYear(viewYear)) return;
-  const tx = db.transaction(STORE_NAME, "readwrite");
-  const store = tx.objectStore(STORE_NAME);
-  const req = store.get(id);
-  req.onsuccess = () => {
-    const record = req.result;
-    if (!record) return;
-    record.status = normalizeStatus(newStatus);
-    store.put(record);
-    syncApi(`${API_BASE}/usulan.php`, {
+  const record = allData.find(d => d.id === id);
+  if (!record) return;
+
+  try {
+    await apiRequest("usulan.php", {
       method: "PUT",
-      body: JSON.stringify(record)
+      body: JSON.stringify({
+        ...record,
+        status: normalizeStatus(newStatus)
+      })
     });
-  };
-  tx.oncomplete = () => loadData();
+    await loadData();
+  } catch (err) {
+    alert(`Gagal mengubah status verifikasi: ${err.message}`);
+    await loadData();
+  }
 }
 
-function togglePerhatianKecamatan(id) {
+async function togglePerhatianKecamatan(id) {
   if (currentUser.role !== "kecamatan" || !isInputAllowedForYear(viewYear)) return;
-  const tx = db.transaction(STORE_NAME, "readwrite");
-  const store = tx.objectStore(STORE_NAME);
-  const req = store.get(id);
-  req.onsuccess = () => {
-    const record = req.result;
-    if (!record) return;
-    record.perhatianKecamatan = !record.perhatianKecamatan;
-    store.put(record);
-    syncApi(`${API_BASE}/usulan.php`, {
+  const record = allData.find(d => d.id === id);
+  if (!record) return;
+
+  try {
+    await apiRequest("usulan.php", {
       method: "PUT",
-      body: JSON.stringify(record)
+      body: JSON.stringify({
+        ...record,
+        perhatianKecamatan: !record.perhatianKecamatan
+      })
     });
-  };
-  tx.oncomplete = () => loadData();
+    await loadData();
+  } catch (err) {
+    alert(`Gagal mengubah tanda perhatian kecamatan: ${err.message}`);
+  }
 }
 
+// CEKLIST HAPUS & KONFIRMASI PENGHAPUSAN LANGSUNG KE API/USULAN.PHP
 function toggleUsulanCheck(id, isChecked) {
   if (!currentUser || !isInputAllowedForYear(viewYear)) return;
   if (isChecked) {
@@ -1192,26 +1301,31 @@ function closeConfirmDeleteModal() {
   document.getElementById("modal-confirm-delete").classList.remove("open");
 }
 
-function executeConfirmedDelete() {
+async function executeConfirmedDelete() {
   if (!pendingDeleteIds.length || !isInputAllowedForYear(viewYear)) {
     closeConfirmDeleteModal();
     return;
   }
+
   const idsToDelete = [...pendingDeleteIds];
-  const tx = db.transaction(STORE_NAME, "readwrite");
-  const store = tx.objectStore(STORE_NAME);
-  idsToDelete.forEach(id => {
-    store.delete(id);
-    selectedUsulanIds.delete(id);
-  });
-  tx.oncomplete = () => {
-    closeConfirmDeleteModal();
-    loadData();
-    syncApi(`${API_BASE}/usulan.php`, {
+  const yesBtn = document.getElementById("btn-confirm-delete-yes");
+  yesBtn.disabled = true;
+  yesBtn.textContent = "⏳ Menghapus...";
+
+  try {
+    await apiRequest("usulan.php", {
       method: "DELETE",
       body: JSON.stringify({ ids: idsToDelete })
     });
-  };
+    idsToDelete.forEach(id => selectedUsulanIds.delete(id));
+    closeConfirmDeleteModal();
+    await loadData();
+  } catch (err) {
+    alert(`Gagal menghapus data di server: ${err.message}`);
+    closeConfirmDeleteModal();
+  } finally {
+    yesBtn.disabled = false;
+  }
 }
 
 function deleteUsulan(id) {
