@@ -1,0 +1,624 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>e-Musrenbang — Kecamatan Mulyorejo</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <link rel="stylesheet" href="assets/css/style.css" />
+</head>
+<body data-theme="hijau">
+
+<!-- HALAMAN LOGIN -->
+<div id="login-screen" class="login-wrapper">
+  <div class="login-card">
+    <div class="login-header">
+      <div class="login-logo">🏛️</div>
+      <h2>e-Musrenbang ✦</h2>
+      <p>Kecamatan Mulyorejo • Kota Surabaya</p>
+    </div>
+
+    <div id="login-error" class="login-error">Username atau PIN/Password tidak sesuai.</div>
+
+    <form onsubmit="handleLogin(event)">
+      <div class="form-group">
+        <label>Pilih Unit / Akun Wilayah</label>
+        <select id="login-account-select" onchange="syncUsernameFromSelect()">
+          <option value="">-- Pilih Kelurahan / Kecamatan --</option>
+          <option value="kecamatan">🏛️ Admin Kecamatan Mulyorejo</option>
+          <option value="mulyorejo">📍 Kelurahan Mulyorejo</option>
+          <option value="kalijudan">📍 Kelurahan Kalijudan</option>
+          <option value="kejawan">📍 Kelurahan Kejawan Putih Tambak</option>
+          <option value="sutorejo">📍 Kelurahan Dukuh Sutorejo</option>
+          <option value="kalisari">📍 Kelurahan Kalisari</option>
+          <option value="manyar">📍 Kelurahan Manyar Sabrangan</option>
+        </select>
+      </div>
+
+      <div class="form-group">
+        <label>Username</label>
+        <input type="text" id="login-username" placeholder="Masukkan username" required />
+      </div>
+
+      <div class="form-group">
+        <label>PIN / Kata Sandi</label>
+        <input type="password" id="login-password" placeholder="Masukkan PIN / Password" required />
+      </div>
+
+      <button type="submit" class="btn-submit">Masuk ke Aplikasi</button>
+    </form>
+
+    <div class="quick-accounts">
+      <div class="quick-accounts-title">Isi Cepat Akun Default (Klik untuk isi)</div>
+      <div class="quick-grid">
+        <button type="button" class="quick-pill kec" onclick="fillDemoLogin('kecamatan', '2027')">Kecamatan</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('mulyorejo', '1111')">Mulyorejo</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('kalijudan', '2222')">Kalijudan</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('kejawan', '3333')">Kejawan P.T.</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('sutorejo', '4444')">Dk. Sutorejo</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('kalisari', '5555')">Kalisari</button>
+        <button type="button" class="quick-pill" onclick="fillDemoLogin('manyar', '6666')">Manyar Sabr.</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- APLIKASI UTAMA -->
+<div id="app-shell" class="app-shell">
+  <div class="app-container">
+    <header>
+      <div class="brand">
+        <div class="brand-icon">🏛️</div>
+        <div class="brand-text">
+          <h1>e-Musrenbang ✦</h1>
+          <p id="header-subtitle">Kecamatan Mulyorejo • Surabaya</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <div class="year-pill" id="header-year-pill">TA 2027</div>
+        <button class="btn-logout" onclick="logout()">Keluar</button>
+      </div>
+    </header>
+
+    <div class="role-banner">
+      <div>
+        <div style="font-size:11px;color:var(--text-muted);">Login Aktif:</div>
+        <strong id="active-user-label">-</strong>
+      </div>
+      <span id="active-role-badge" class="role-badge">Operator Kelurahan</span>
+    </div>
+
+    <div id="readonly-year-banner" class="readonly-banner"></div>
+
+    <!-- VIEW 1: BERANDA -->
+    <section id="view-home" class="view-section active">
+      <div class="hero-card">
+        <div class="hero-top">
+          <span class="hero-label" id="hero-scope-label">Total Aspirasi RW</span>
+          <span class="hero-badge" id="hero-scope-badge">6 Kelurahan</span>
+        </div>
+        <div class="hero-main-stat" id="stat-total-usulan">0 Usulan</div>
+        <div class="hero-sub" id="stat-total-anggaran">Estimasi Pagu: Rp 0</div>
+        <div class="hero-grid">
+          <div class="hero-stat-box">
+            <span>Bahan Pertimbangan</span>
+            <strong id="stat-pertimbangan">0 Usulan</strong>
+          </div>
+          <div class="hero-stat-box">
+            <span>Menjadi Prioritas</span>
+            <strong id="stat-prioritas">0 Usulan</strong>
+          </div>
+          <div class="hero-stat-box">
+            <span>Perhatian Khusus</span>
+            <strong id="stat-perhatian-kec">0 Usulan</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="card" id="card-sebaran-kelurahan">
+        <div class="card-header">
+          <div>
+            <div class="card-title">Sebaran per Kelurahan</div>
+            <div class="card-subtitle" id="sebaran-year-subtitle">Rekapitulasi usulan tingkat RW</div>
+          </div>
+        </div>
+        <div id="kelurahan-bars"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div class="card-title">Usulan Terbaru Masuk</div>
+          <button onclick="switchTab('riwayat')" style="background:none;border:none;color:var(--primary);font-size:12px;font-weight:700;cursor:pointer;">Lihat Semua</button>
+        </div>
+        <div id="recent-list"></div>
+      </div>
+    </section>
+
+    <!-- VIEW 2: DAFTAR USULAN -->
+    <section id="view-riwayat" class="view-section">
+      <div id="kecamatan-auto-analysis" class="analisa-box" style="display:none;">
+        <div class="analisa-header">
+          <span class="analisa-title">📊 Analisa Otomatis Prioritas & Urgensi</span>
+          <span class="score-pill high" id="analisa-top-badge">Urutan: Tertinggi → Terendah</span>
+        </div>
+        <div class="analisa-summary-text" id="analisa-summary-text">Memuat analisa skor urgensi...</div>
+        <div class="analisa-metrics">
+          <div class="analisa-metric-item">
+            <span>Sangat Prioritas (≥80)</span>
+            <strong id="analisa-count-high">0</strong>
+          </div>
+          <div class="analisa-metric-item">
+            <span>Menengah (60–79)</span>
+            <strong id="analisa-count-mid">0</strong>
+          </div>
+          <div class="analisa-metric-item">
+            <span>Rata-rata Skor</span>
+            <strong id="analisa-avg-score">0</strong>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-scroll" id="filter-chips"></div>
+      <div class="filter-scroll" id="status-filter-chips"></div>
+      <div style="margin-bottom: 10px;">
+        <input type="text" id="search-input" placeholder="Cari usulan, jalan, atau nomor RW..." oninput="onFilterOrSearchChange()" />
+      </div>
+
+      <div id="usulan-count-info" class="usulan-count-banner">
+        <div class="usulan-count-main" id="usulan-count-text">
+          Total usulan masuk: <strong>0 Usulan</strong>
+        </div>
+        <span class="usulan-count-pill" id="usulan-count-badge">TA 2027</span>
+      </div>
+
+      <div id="checklist-action-bar" class="bulk-checklist-bar" style="display:none;">
+        <label class="bulk-select-label">
+          <input type="checkbox" id="select-all-page-checkbox" class="usulan-checkbox" onchange="toggleSelectAllVisible(this.checked)" />
+          <span>Pilih Semua di Halaman (<span id="selected-usulan-count">0</span> terpilih)</span>
+        </label>
+        <div class="bulk-actions-right">
+          <button type="button" class="btn-mini secondary" id="btn-clear-selection" style="display:none;" onclick="clearSelectedUsulan()">Batal Pilih</button>
+          <button type="button" class="btn-bulk-delete" id="btn-delete-selected" disabled onclick="promptDeleteSelectedUsulan()">🗑️ Hapus Terpilih (0)</button>
+        </div>
+      </div>
+
+      <div id="full-list"></div>
+      <div id="pagination-bar" class="pagination-bar" style="display:none;"></div>
+    </section>
+
+    <!-- VIEW 3: REKAP, CETAK & EKSPOR -->
+    <section id="view-rekap" class="view-section">
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <div class="card-title" id="rekap-main-title">Ringkasan Rekapitulasi Usulan</div>
+            <div class="card-subtitle" id="rekap-status-subtitle">Tahapan verifikasi usulan & atensi kecamatan</div>
+          </div>
+          <span class="prop-badge" id="rekap-scope-pill">Wilayah</span>
+        </div>
+
+        <div class="rekap-kpi-grid" id="rekap-kpi-grid"></div>
+        <div id="status-summary"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-header" style="margin-bottom:10px;">
+          <div>
+            <div class="card-title">Rekapitulasi Bidang Prioritas</div>
+            <div class="card-subtitle">Sebaran jumlah usulan & estimasi pagu per bidang</div>
+          </div>
+        </div>
+        <div id="bidang-summary"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:6px;">Cetak Dokumen & Portabilitas Data</div>
+        <div class="card-subtitle" style="margin-bottom:12px;">Pilih cakupan kelurahan atau seluruh wilayah untuk mencetak Daftar Usulan maupun Berita Acara (BA).</div>
+
+        <div class="form-group" id="print-scope-group">
+          <label>Cakupan Wilayah Cetak</label>
+          <select id="print-kelurahan-select">
+            <option value="Semua">Semua Kelurahan (Se-Kecamatan Mulyorejo)</option>
+            <option value="Mulyorejo">Kelurahan Mulyorejo</option>
+            <option value="Kalijudan">Kelurahan Kalijudan</option>
+            <option value="Kejawan Putih Tambak">Kelurahan Kejawan Putih Tambak</option>
+            <option value="Dukuh Sutorejo">Kelurahan Dukuh Sutorejo</option>
+            <option value="Kalisari">Kelurahan Kalisari</option>
+            <option value="Manyar Sabrangan">Kelurahan Manyar Sabrangan</option>
+          </select>
+        </div>
+
+        <button class="btn-submit" onclick="printDaftarUsulan()">🖨️ Cetak Daftar Usulan</button>
+        <button class="btn-outline" onclick="printBeritaAcara()">📄 Cetak Berita Acara (BA) Hasil Usulan</button>
+        <button class="btn-outline" onclick="exportCSV()">📥 Unduh Rekap CSV / Excel</button>
+      </div>
+    </section>
+
+    <!-- VIEW 4: SETTING -->
+    <section id="view-setting" class="view-section">
+      <div class="card">
+        <div class="card-title" style="margin-bottom:4px;">Tahun Anggaran (TA) Musrenbang</div>
+        <div class="card-subtitle" style="margin-bottom:12px;">Pilih tahun anggaran untuk melihat data. Penambahan/edit usulan hanya dibuka pada Tahun Anggaran Aktif yang ditetapkan Kecamatan.</div>
+
+        <div class="form-group" id="active-input-year-group" style="display:none; padding:12px; background:var(--primary-soft); border:1px solid var(--primary); border-radius:12px;">
+          <label style="color:var(--primary);">🔒 Tahun Anggaran Aktif (Pengaturan Kecamatan)</label>
+          <select id="setting-active-input-year-select" onchange="changeActiveInputYear(this.value)">
+            <option value="2026">Tahun Anggaran 2026</option>
+            <option value="2027" selected>Tahun Anggaran 2027</option>
+            <option value="2028">Tahun Anggaran 2028</option>
+            <option value="2029">Tahun Anggaran 2029</option>
+          </select>
+          <div style="font-size:11px; color:var(--text-muted); margin-top:5px;">
+            Selain tahun ini, semua akun (termasuk Kelurahan) hanya dapat melihat & mencetak data (Mode Baca).
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:0;">
+          <label>Tampilkan Data Tahun Anggaran</label>
+          <select id="setting-year-select" onchange="changeViewYear(this.value)">
+            <option value="2026">Tahun Anggaran 2026</option>
+            <option value="2027" selected>Tahun Anggaran 2027</option>
+            <option value="2028">Tahun Anggaran 2028</option>
+            <option value="2029">Tahun Anggaran 2029</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="card" id="card-backup-restore-db" style="display:none;">
+        <div class="card-title" style="margin-bottom:4px;">Cadangan & Restore Database (.CSV / .JSON)</div>
+        <div class="card-subtitle" style="margin-bottom:12px;">Khusus Admin Kecamatan: Antisipasi jika IndexedDB berbeda antar browser/perangkat atau terjadi gangguan data. File cadangan bisa di-impor kembali kapan saja.</div>
+
+        <div class="form-group" style="margin-bottom:10px;">
+          <label>Mode Saat Impor File Cadangan</label>
+          <select id="restore-mode-select">
+            <option value="merge">Gabungkan / Tambah ke Data Saat Ini (Aman)</option>
+            <option value="replace">Timpa Seluruh Data Saat Ini dengan File Cadangan</option>
+          </select>
+        </div>
+
+        <button type="button" class="btn-submit" onclick="document.getElementById('restore-file-input').click()">📤 Impor / Restore File (.CSV atau .JSON)</button>
+        <input type="file" id="restore-file-input" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleRestoreFile(event)" />
+
+        <div class="form-row" style="margin-top:8px;">
+          <button type="button" class="btn-outline" style="margin-top:0;" onclick="downloadFullBackupCSV()">💾 Unduh Backup .CSV</button>
+          <button type="button" class="btn-outline" style="margin-top:0;" onclick="downloadFullBackupJSON()">📦 Unduh Backup .JSON</button>
+        </div>
+
+        <div id="restore-status-box" class="restore-status-box"></div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:4px;">Tema Tampilan Simple</div>
+        <div class="card-subtitle" style="margin-bottom:12px;">Pilih warna aksen atau tampilan ringan aplikasi</div>
+        <div class="theme-grid" id="theme-selector">
+          <button type="button" class="theme-btn active" data-theme="hijau" onclick="setTheme('hijau')">🌿 Hijau</button>
+          <button type="button" class="theme-btn" data-theme="biru" onclick="setTheme('biru')">🔷 Biru</button>
+          <button type="button" class="theme-btn" data-theme="gelap" onclick="setTheme('gelap')">🌙 Gelap</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:4px;">Password Login Kelurahan</div>
+        <div class="card-subtitle" style="margin-bottom:14px;">Ubah password default login kelurahan atau reset ke password bawaan.</div>
+
+        <form onsubmit="changeKelurahanPassword(event)">
+          <div class="form-group">
+            <label>Pilih Akun Kelurahan</label>
+            <select id="pwd-kelurahan-select">
+              <option value="mulyorejo">Kelurahan Mulyorejo (Default: 1111)</option>
+              <option value="kalijudan">Kelurahan Kalijudan (Default: 2222)</option>
+              <option value="kejawan">Kelurahan Kejawan Putih Tambak (Default: 3333)</option>
+              <option value="sutorejo">Kelurahan Dukuh Sutorejo (Default: 4444)</option>
+              <option value="kalisari">Kelurahan Kalisari (Default: 5555)</option>
+              <option value="manyar">Kelurahan Manyar Sabrangan (Default: 6666)</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Password Baru</label>
+            <input type="text" id="pwd-new-input" placeholder="Masukkan password baru" required />
+          </div>
+          <button type="submit" class="btn-submit">Simpan Password Baru</button>
+        </form>
+
+        <button type="button" class="btn-danger-outline" onclick="resetKelurahanPassword()">↺ Reset Password Kelurahan Terpilih ke Default</button>
+      </div>
+
+      <div class="card">
+        <div class="card-title" style="margin-bottom:4px;">Penanda Tangan Berita Acara per Kelurahan</div>
+        <div class="card-subtitle" style="margin-bottom:14px;">Tambah atau centang siapa saja yang akan muncul pada cetak Berita Acara (BA) kelurahan yang dipilih.</div>
+
+        <form id="signer-form" onsubmit="addSigner(event)">
+          <div class="form-group" id="signer-kelurahan-group">
+            <label>Kelurahan Penanda Tangan BA</label>
+            <select id="sig-kelurahan" onchange="renderSignersList()">
+              <option value="Mulyorejo">Kelurahan Mulyorejo</option>
+              <option value="Kalijudan">Kelurahan Kalijudan</option>
+              <option value="Kejawan Putih Tambak">Kelurahan Kejawan Putih Tambak</option>
+              <option value="Dukuh Sutorejo">Kelurahan Dukuh Sutorejo</option>
+              <option value="Kalisari">Kelurahan Kalisari</option>
+              <option value="Manyar Sabrangan">Kelurahan Manyar Sabrangan</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>Nama Lengkap & Gelar</label>
+            <input type="text" id="sig-nama" placeholder="Contoh: Drs. Ahmad Fauzi, M.Si." required />
+          </div>
+          <div class="form-row">
+            <div class="form-group">
+              <label>Jabatan / Unsur</label>
+              <input type="text" id="sig-jabatan" placeholder="Contoh: Lurah / Ketua LPMK / RW" required />
+            </div>
+            <div class="form-group">
+              <label>NIP / Keterangan (Opsional)</label>
+              <input type="text" id="sig-nip" placeholder="NIP / Unsur RW" />
+            </div>
+          </div>
+          <button type="submit" class="btn-submit">+ Tambah Penanda Tangan Kelurahan</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title" id="signers-list-title">Pilih Penanda Tangan BA</div>
+            <div class="card-subtitle" id="signers-selected-count">Centang penanda tangan yang akan dicetak di BA</div>
+          </div>
+          <button onclick="resetKelurahanSigners()" style="background:none;border:none;color:var(--primary);font-size:11px;font-weight:700;cursor:pointer;">Reset Default</button>
+        </div>
+
+        <div class="signer-bulk-bar">
+          <span style="font-size:11px;font-weight:700;color:var(--primary);">Pilihan Cetak BA:</span>
+          <div class="signer-bulk-actions">
+            <button type="button" class="btn-mini" onclick="selectAllSignersForKelurahan(true)">✓ Pilih Semua</button>
+            <button type="button" class="btn-mini secondary" onclick="selectAllSignersForKelurahan(false)">✕ Hapus Pilihan</button>
+          </div>
+        </div>
+
+        <div id="signers-list"></div>
+      </div>
+    </section>
+  </div>
+
+  <button class="fab" id="fab-input-btn" onclick="openModal()">+ Input Usulan</button>
+
+  <nav class="bottom-nav">
+    <button class="nav-item active" id="nav-home" onclick="switchTab('home')">
+      <span class="nav-icon">⌂</span>
+      <span>Beranda</span>
+    </button>
+    <button class="nav-item" id="nav-riwayat" onclick="switchTab('riwayat')">
+      <span class="nav-icon">☰</span>
+      <span>Daftar Usulan</span>
+    </button>
+    <button class="nav-item" id="nav-rekap" onclick="switchTab('rekap')">
+      <span class="nav-icon">◔</span>
+      <span>Rekap & Cetak</span>
+    </button>
+    <button class="nav-item" id="nav-setting" onclick="switchTab('setting')">
+      <span class="nav-icon">⚙️</span>
+      <span>Setting</span>
+    </button>
+  </nav>
+</div>
+
+<!-- POP-UP KONFIRMASI HAPUS -->
+<div class="confirm-modal-overlay" id="modal-confirm-delete">
+  <div class="confirm-dialog">
+    <div class="confirm-icon-warn">⚠️</div>
+    <h3 id="confirm-delete-title">Perhatian! Konfirmasi Penghapusan</h3>
+    <p id="confirm-delete-message">Apakah Anda yakin ingin menghapus data usulan ini? Data yang dihapus tidak dapat dikembalikan.</p>
+    <div class="confirm-btn-group">
+      <button type="button" class="btn-confirm-cancel" onclick="closeConfirmDeleteModal()">Batal</button>
+      <button type="button" class="btn-confirm-danger" id="btn-confirm-delete-yes" onclick="executeConfirmedDelete()">Ya, Hapus</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL INPUT / EDIT USULAN -->
+<div class="modal-overlay" id="modal-form">
+  <div class="modal-sheet">
+    <div class="modal-header">
+      <div class="modal-title" id="modal-form-title">Form Usulan Warga (Tingkat RW)</div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn-close" onclick="closeModal()" title="Tutup">×</button>
+      </div>
+    </div>
+
+    <form id="usulan-form" onsubmit="saveUsulan(event)">
+      <input type="hidden" id="edit-id" value="" />
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Tahun Anggaran</label>
+          <select id="inp-tahun" required>
+            <option value="2026">TA 2026</option>
+            <option value="2027" selected>TA 2027</option>
+            <option value="2028">TA 2028</option>
+            <option value="2029">TA 2029</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>Kelurahan</label>
+          <select id="inp-kelurahan" required>
+            <option value="Mulyorejo">Kelurahan Mulyorejo</option>
+            <option value="Kalijudan">Kelurahan Kalijudan</option>
+            <option value="Kejawan Putih Tambak">Kelurahan Kejawan Putih Tambak</option>
+            <option value="Dukuh Sutorejo">Kelurahan Dukuh Sutorejo</option>
+            <option value="Kalisari">Kelurahan Kalisari</option>
+            <option value="Manyar Sabrangan">Kelurahan Manyar Sabrangan</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>RW Pengusul</label>
+          <input type="text" id="inp-rw" placeholder="Contoh: RW 03" required />
+        </div>
+        <div class="form-group">
+          <label>RT Terkait</label>
+          <input type="text" id="inp-rt" placeholder="Contoh: RT 02" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Bidang Usulan</label>
+        <div class="bidang-grid" id="bidang-selector">
+          <button type="button" class="bidang-opt selected" data-val="Saluran & Drainase">🌊 Saluran & Drainase</button>
+          <button type="button" class="bidang-opt" data-val="Paving & Jalan">🛣️ Paving & Jalan</button>
+          <button type="button" class="bidang-opt" data-val="PJU & Fasum">💡 PJU & Fasum</button>
+          <button type="button" class="bidang-opt" data-val="Ekonomi & UMKM">🏪 Ekonomi & UMKM</button>
+          <button type="button" class="bidang-opt" data-val="Kesehatan & Posyandu">🩺 Kesehatan & Posyandu</button>
+          <button type="button" class="bidang-opt" data-val="Sosial & Kepemudaan">🤝 Sosial & Kepemudaan</button>
+        </div>
+        <input type="hidden" id="inp-bidang" value="Saluran & Drainase" />
+      </div>
+
+      <div class="form-group">
+        <label>Judul / Uraian Usulan Kegiatan</label>
+        <input type="text" id="inp-judul" placeholder="Misal: Normalisasi saluran U-Ditch & pavingisasi gang" required />
+      </div>
+
+      <div class="form-group">
+        <label>Lokasi Spesifik / Alamat</label>
+        <input type="text" id="inp-lokasi" placeholder="Misal: Jl. Mulyorejo Tengah Gg. IV (Panjang 120m)" required />
+      </div>
+
+      <div class="form-group">
+        <label>1. Tingkat Urgensi Masalah (Bobot 40%)</label>
+        <select id="inp-urgensi" onchange="updateScorePreview()">
+          <option value="100">Mendesak / Berisiko Tinggi (Skor 100)</option>
+          <option value="65" selected>Cukup Mendesak (Skor 65)</option>
+          <option value="35">Rutin / Pengembangan (Skor 35)</option>
+        </select>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>2. Dampak Warga (35%)</label>
+          <select id="inp-dampak" onchange="updateScorePreview()">
+            <option value="100">Luas / Lintas RT-RW</option>
+            <option value="70" selected>Menengah / 1 RW</option>
+            <option value="40">Terbatas / 1 RT</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label>3. Kesiapan Lokasi (25%)</label>
+          <select id="inp-kesiapan" onchange="updateScorePreview()">
+            <option value="100" selected>Siap/Lahan Fasum</option>
+            <option value="75">Lahan Pemerintah/BUMN/BUMD</option>
+            <option value="50">Lahan Pengembang/Swasta</option>
+            <option value="30">Lainnya</option>
+          </select>
+        </div>
+      </div>
+
+      <div class="score-preview-box">
+        <div>
+          <div style="font-size:11px;font-weight:700;color:var(--primary);">SKOR URGENSI OTOMATIS</div>
+          <div style="font-size:11px;color:var(--text-muted);" id="score-label-desc">Prioritas Menengah</div>
+        </div>
+        <strong id="score-preview-val">70 / 100</strong>
+      </div>
+
+      <div class="form-group">
+        <label>Status Verifikasi</label>
+        <select id="inp-status">
+          <option value="Menjadi Bahan Pertimbangan" selected>Menjadi Bahan Pertimbangan</option>
+          <option value="Menjadi Prioritas">Menjadi Prioritas</option>
+        </select>
+      </div>
+
+      <div id="kecamatan-verif-fields" style="display:none; background:rgba(245,158,11,0.1); border:1px solid #f59e0b; padding:12px; border-radius:12px; margin-bottom:14px;">
+        <div class="form-group" style="margin-bottom:10px;">
+          <label style="color:#b45309;">Verifikasi Atensi Kecamatan</label>
+          <select id="inp-perhatian">
+            <option value="false">Reguler (Belum Atensi Khusus)</option>
+            <option value="true">⭐ Menjadi Perhatian Kecamatan</option>
+          </select>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label style="color:#b45309;">Catatan Verifikator Kecamatan (Opsional)</label>
+          <input type="text" id="inp-catatan-kec" placeholder="Misal: Segera survei teknis bersama DSDABM" />
+        </div>
+      </div>
+
+      <div class="form-group">
+        <label>Titik Koordinat GPS (GPS Saat Ini atau Pilih Manual di Peta)</label>
+        <div class="gps-box">
+          <input type="text" id="inp-koordinat" placeholder="-7.265757, 112.785123" />
+          <button type="button" class="btn-gps" id="btn-get-gps" onclick="ambilKoordinat()">📍 Ambil GPS</button>
+          <button type="button" class="btn-map-pick" onclick="openMapPicker()">🗺️ Pilih di Peta</button>
+        </div>
+        <div class="gps-status" id="gps-status">Ketuk Ambil GPS untuk lokasi saat ini atau Pilih di Peta untuk menentukan titik manual.</div>
+      </div>
+
+      <div class="form-group">
+        <label>Foto Kondisi Lapangan (Kompresi Otomatis)</label>
+        <div class="photo-upload-box" onclick="document.getElementById('inp-foto').click()">
+          <span style="font-size: 22px;">📷</span>
+          <div style="font-size: 13px; font-weight: 600; color: var(--primary); margin-top: 4px;">Ambil Foto / Pilih dari Galeri</div>
+          <div style="font-size: 11px; color: var(--text-muted);">Otomatis dikompres agar ringan & hemat memori</div>
+          <input type="file" id="inp-foto" accept="image/*" capture="environment" onchange="handlePhotoUpload(event)" />
+        </div>
+        <div class="photo-preview-wrap" id="photo-preview-wrap">
+          <img id="photo-preview-img" src="" alt="Preview Kondisi Lapangan" />
+          <div class="photo-meta">
+            <span id="photo-size-info">Terkompresi</span>
+            <button type="button" class="btn-remove-photo" onclick="removePhoto()">Hapus Foto</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="form-row">
+        <div class="form-group">
+          <label>Estimasi Anggaran (Rp)</label>
+          <input type="text" id="inp-anggaran" inputmode="numeric" placeholder="0" oninput="formatRibuan(this)" required />
+        </div>
+        <div class="form-group">
+          <label>Nama Ketua RW / Pengusul</label>
+          <input type="text" id="inp-pengusul" placeholder="Nama lengkap" required />
+        </div>
+      </div>
+
+      <div class="form-footer-actions">
+        <button type="submit" class="btn-submit" id="btn-submit-form">Simpan Usulan RW</button>
+        <button type="button" class="btn-close-footer" onclick="closeModal()">✕ Tutup</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- MODAL PILIH KOORDINAT PETA -->
+<div class="modal-overlay" id="modal-map-picker" style="z-index: 260;">
+  <div class="modal-sheet">
+    <div class="modal-header">
+      <div class="modal-title">Pilih Titik Koordinat Manual</div>
+      <div class="modal-header-actions">
+        <button type="button" class="btn-close" onclick="closeMapPicker()" title="Tutup">×</button>
+      </div>
+    </div>
+    <p style="font-size:12px;color:var(--text-muted);margin-bottom:10px;">
+      Ketuk pada peta atau geser pin marker ke lokasi usulan yang diinginkan.
+    </p>
+    <div id="map-picker-container"></div>
+    <div class="form-group" style="margin-bottom:10px;">
+      <label>Koordinat Terpilih</label>
+      <input type="text" id="picked-coord-display" readonly />
+    </div>
+    <button type="button" class="btn-submit" onclick="confirmPickedCoordinate()">Gunakan Titik Koordinat Ini</button>
+  </div>
+</div>
+
+<!-- LIGHTBOX FOTO -->
+<div class="lightbox" id="lightbox" onclick="this.classList.remove('open')">
+  <img id="lightbox-img" src="" alt="Detail Foto Lapangan" />
+</div>
+
+<!-- AREA CETAK -->
+<div id="print-area" class="print-area"></div>
+
+<script src="assets/js/app.js"></script>
+</body>
+</html>
